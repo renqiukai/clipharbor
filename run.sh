@@ -17,5 +17,5 @@ cat > "$APP/Contents/Info.plist" <<'PLIST'
 <key>LSUIElement</key><true/>
 </dict></plist>
 PLIST
-codesign --force --sign - "$APP"
+codesign --force --sign 9D64AA962C904CCD4A3CFAF8C74DF837AC0F450A "$APP"
 open "$APP"

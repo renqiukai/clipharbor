@@ -67,9 +67,11 @@ final class ClipboardStore: ObservableObject {
 
     private func startMonitoring() {
         guard monitorsClipboard else { return }
-        timer = Timer.scheduledTimer(withTimeInterval: 0.5, repeats: true) { [weak self] _ in
+        let timer = Timer(timeInterval: 0.2, repeats: true) { [weak self] _ in
             Task { @MainActor in self?.poll() }
         }
+        RunLoop.main.add(timer, forMode: .common)
+        self.timer = timer
     }
 
     func poll() {
@@ -417,6 +419,49 @@ enum HarborStyle {
     static let surface = Color(nsColor: .controlBackgroundColor)
 }
 
+@MainActor
+final class HistorySelection: ObservableObject {
+    @Published private(set) var index = 0
+    private(set) var keyboardNavigation = false
+    private var keyboardPointer = NSPoint.zero
+
+    func hover(_ index: Int, pointer: NSPoint = NSEvent.mouseLocation) {
+        // Scrolling rows under a stationary pointer must not steal keyboard selection.
+        guard !keyboardNavigation || pointer != keyboardPointer else { return }
+        keyboardNavigation = false
+        setIndex(index)
+    }
+
+    func move(count: Int, direction: Int, pointer: NSPoint = NSEvent.mouseLocation) {
+        keyboardPointer = pointer
+        keyboardNavigation = true
+        setIndex(movedSelection(index, count: count, direction: direction))
+    }
+
+    func reset() {
+        keyboardNavigation = false
+        setIndex(0)
+    }
+
+    private func setIndex(_ index: Int) {
+        if self.index != index { self.index = index }
+    }
+}
+
+private struct HistoryRowHighlight: ViewModifier {
+    @ObservedObject var selection: HistorySelection
+    let index: Int
+
+    func body(content: Content) -> some View {
+        content
+            .background(index == selection.index ? HarborStyle.accent.opacity(0.10) : Color.clear, in: RoundedRectangle(cornerRadius: 10))
+            .overlay(RoundedRectangle(cornerRadius: 10).strokeBorder(index == selection.index ? HarborStyle.accent.opacity(0.22) : Color.clear, lineWidth: 1).allowsHitTesting(false))
+            .onHover { hovering in
+                if hovering { selection.hover(index) }
+            }
+    }
+}
+
 struct HistoryView: View {
     @ObservedObject var store: ClipboardStore
     @StateObject private var textCache: ClipTextCache
@@ -424,8 +469,8 @@ struct HistoryView: View {
     var select: (Clip, Bool) -> Void
     @State private var search = ""
     @State private var showFrequent = false
-    @State private var selectedIndex = 0
-    @State private var keyboardNavigation = false
+    // Observe selection only in row highlights so hover does not rebuild list content.
+    @State private var selection = HistorySelection()
     @State private var previewItem: Clip?
     @State private var confirmingClear = false
     @FocusState private var searchFocused: Bool
@@ -446,7 +491,8 @@ struct HistoryView: View {
     }
 
     var body: some View {
-        Group {
+        let items = self.items
+        return Group {
             if let item = previewItem {
                 ClipPreview(item: item, text: textCache.presentation(for: item).plainText, close: { previewItem = nil; searchFocused = true }, select: { plainText in
                     previewItem = nil
@@ -507,8 +553,14 @@ struct HistoryView: View {
                                     }
                                 }.padding(.horizontal, 10).padding(.bottom, 10)
                             }
-                            .onChange(of: selectedIndex) { index in
-                                if keyboardNavigation, items.indices.contains(index) { proxy.scrollTo(items[index], anchor: .center) }
+                            .onReceive(selection.$index.receive(on: RunLoop.main)) { index in
+                                if selection.keyboardNavigation, selection.index == index, items.indices.contains(index) { proxy.scrollTo(items[index]) }
+                            }
+                            .onChange(of: items) { items in
+                                if !showFrequent, search.isEmpty, !items.isEmpty {
+                                    let index = min(store.history.pinned.count, items.count - 1)
+                                    DispatchQueue.main.async { proxy.scrollTo(items[index], anchor: .top) }
+                                }
                             }
                         }
                     }
@@ -521,15 +573,16 @@ struct HistoryView: View {
         .background(HistoryKeys { key in
             guard previewItem == nil, !confirmingClear else { return false }
             switch key {
-            case 125: keyboardNavigation = true; selectedIndex = movedSelection(selectedIndex, count: items.count, direction: 1); return true
-            case 126: keyboardNavigation = true; selectedIndex = movedSelection(selectedIndex, count: items.count, direction: -1); return true
+            case 125: selection.move(count: items.count, direction: 1); return true
+            case 126: selection.move(count: items.count, direction: -1); return true
             case 36, 76:
-                guard items.indices.contains(selectedIndex) else { return false }
-                select(items[selectedIndex], false); return true
+                guard items.indices.contains(selection.index) else { return false }
+                select(items[selection.index], false); return true
             default: return false
             }
         })
-        .onChange(of: items) { _ in selectedIndex = 0 }
+        .onChange(of: items) { _ in selection.reset() }
+        .onChange(of: showFrequent) { _ in selection.reset(); searchFocused = true }
         .onReceive(store.$history) { history in
             if let item = previewItem, !history.items.contains(item) { previewItem = nil; searchFocused = true }
         }
@@ -613,11 +666,7 @@ struct HistoryView: View {
             }.menuStyle(.borderlessButton).menuIndicator(.hidden).fixedSize().foregroundStyle(.secondary)
                 .accessibilityLabel("记录操作").padding(.trailing, 7)
         }
-        .background(index == selectedIndex ? HarborStyle.accent.opacity(0.10) : Color.clear, in: RoundedRectangle(cornerRadius: 10))
-        .overlay(RoundedRectangle(cornerRadius: 10).strokeBorder(index == selectedIndex ? HarborStyle.accent.opacity(0.22) : Color.clear, lineWidth: 1).allowsHitTesting(false))
-        .onHover { hovering in
-            if hovering { keyboardNavigation = false; selectedIndex = index }
-        }
+        .modifier(HistoryRowHighlight(selection: selection, index: index))
     }
 
     private var footer: some View {

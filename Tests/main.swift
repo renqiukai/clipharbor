@@ -30,6 +30,19 @@ assert(duplicates.items == [.text("e\u{301}\nline"), .text("other")])
 duplicates.clear()
 assert(duplicates.count(for: .text("other")) == 0)
 assert(duplicates.count(for: .text("é\nline")) == 1)
+let rankedItems: [Clip] = [.text("pinned unused"), .text("pinned used"), .text("tie first"), .text("tie second"), .text("most used"), .text("unused")]
+var rankedHistory = History(items: rankedItems, pinned: Array(rankedItems.prefix(2)), usage: [
+    Usage(item: rankedItems[1], count: 1), Usage(item: rankedItems[2], count: 4),
+    Usage(item: rankedItems[3], count: 4), Usage(item: rankedItems[4], count: 10)
+])
+assert(rankedHistory.frequent == [rankedItems[1], rankedItems[4], rankedItems[2], rankedItems[3]])
+rankedHistory.togglePin(rankedItems[3])
+assert(rankedHistory.frequent == [rankedItems[3], rankedItems[1], rankedItems[4], rankedItems[2]])
+rankedHistory.delete(rankedItems[4])
+assert(rankedHistory.frequent == [rankedItems[3], rankedItems[1], rankedItems[2]])
+rankedHistory.clear()
+assert(rankedHistory.frequent == [rankedItems[3], rankedItems[1]])
+assert(History().frequent.isEmpty)
 history.add(.text("kept"))
 history.togglePin(.text("kept"))
 history.add(.text("a"))
@@ -63,7 +76,7 @@ assert(history.items.isEmpty)
     assert(store.history.items == [.text("旧记录")])
     board.clearContents()
     board.setString("测试内容 Alpha", forType: .string)
-    try! await Task.sleep(nanoseconds: 1_200_000_000)
+    try! await Task.sleep(nanoseconds: 400_000_000)
     assert(store.history.items.first == .text("测试内容 Alpha"), "timer did not record clipboard")
     let bitmap = NSBitmapImageRep(bitmapDataPlanes: nil, pixelsWide: 2, pixelsHigh: 2, bitsPerSample: 8, samplesPerPixel: 4, hasAlpha: true, isPlanar: false, colorSpaceName: .deviceRGB, bytesPerRow: 0, bitsPerPixel: 0)!
     let png = bitmap.representation(using: .png, properties: [:])!

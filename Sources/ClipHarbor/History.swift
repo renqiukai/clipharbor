@@ -66,16 +66,22 @@ struct History {
     }
 
     func count(for item: Clip) -> Int {
-        usage.first { $0.item.duplicateKey == item.duplicateKey }?.count ?? 0
+        if let entry = usage.first(where: { $0.item == item }) { return entry.count }
+        let key = item.duplicateKey
+        return usage.first { $0.item.duplicateKey == key }?.count ?? 0
     }
 
     var frequent: [Clip] {
-        items.enumerated().filter { count(for: $0.element) > 0 }.sorted {
-            let leftPinned = pinned.contains($0.element), rightPinned = pinned.contains($1.element)
+        // Usage entries store the exact retained item; normalization already happened on insertion.
+        let counts = Dictionary(uniqueKeysWithValues: usage.map { ($0.item, $0.count) })
+        return items.enumerated().compactMap { index, item -> (index: Int, item: Clip, count: Int)? in
+            guard let count = counts[item], count > 0 else { return nil }
+            return (index, item, count)
+        }.sorted {
+            let leftPinned = $0.index < pinned.count, rightPinned = $1.index < pinned.count
             if leftPinned != rightPinned { return leftPinned }
-            let left = count(for: $0.element), right = count(for: $1.element)
-            return left == right ? $0.offset < $1.offset : left > right
-        }.map(\.element)
+            return $0.count == $1.count ? $0.index < $1.index : $0.count > $1.count
+        }.map(\.item)
     }
 
     mutating func recordUse(_ item: Clip) {

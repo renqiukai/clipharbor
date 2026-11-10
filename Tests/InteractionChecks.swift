@@ -1,7 +1,34 @@
 import AppKit
+import Combine
 
 @MainActor
 func runInteractionChecks() async {
+    let selection = HistorySelection()
+    let pointer = NSPoint(x: 100, y: 200)
+    var selectionUpdates = 0
+    let selectionSubscription = selection.objectWillChange.sink { selectionUpdates += 1 }
+    selection.hover(2, pointer: pointer)
+    assert(selection.index == 2 && !selection.keyboardNavigation && selectionUpdates == 1)
+    selection.hover(2, pointer: pointer)
+    assert(selectionUpdates == 1, "Hovering the current row must not refresh highlights")
+    selection.move(count: 4, direction: 1, pointer: pointer)
+    assert(selection.index == 3 && selection.keyboardNavigation)
+    selection.hover(1, pointer: pointer)
+    assert(selection.index == 3 && selection.keyboardNavigation && selectionUpdates == 2,
+           "Rows moving under a stationary mouse must not steal keyboard selection")
+    for expected in [2, 1, 0, 0] {
+        selection.move(count: 4, direction: -1, pointer: pointer)
+        selection.hover(2, pointer: pointer)
+        assert(selection.index == expected && selection.keyboardNavigation, "Keyboard must reach and retain the first row")
+    }
+    selection.hover(2, pointer: NSPoint(x: 101, y: 200))
+    assert(selection.index == 2 && !selection.keyboardNavigation, "Real mouse movement must restore hover selection")
+    selection.reset()
+    assert(selection.index == 0 && !selection.keyboardNavigation)
+    selection.move(count: 0, direction: 1, pointer: pointer)
+    assert(selection.index == 0)
+    withExtendedLifetime(selectionSubscription) {}
+
     let html = "<head><style>body { background: url(https://invalid.example/image); }</style></head><p>A &amp; B&nbsp;&#x4E2D;&#25991;</p><p>第二<br>行</p><img src='https://invalid.example/image'><script>hidden()</script>"
     let text = plainTextFromHTML(html)
     assert(text.contains("A & B 中文") && text.contains("第二\n行"))
