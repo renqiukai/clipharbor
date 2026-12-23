@@ -1,6 +1,7 @@
 import AppKit
 import SwiftUI
 import Carbon
+import ServiceManagement
 
 @MainActor
 final class AppDelegate: NSObject, NSApplicationDelegate, NSWindowDelegate {
@@ -38,6 +39,24 @@ final class AppDelegate: NSObject, NSApplicationDelegate, NSWindowDelegate {
             Task { @MainActor in self?.registerShortcut() }
         }
         registerShortcut()
+        DistributedNotificationCenter.default().addObserver(
+            self, selector: #selector(reportStatus), name: Notification.Name("com.clipharbor.app.check"),
+            object: nil, suspensionBehavior: .deliverImmediately)
+    }
+
+    // Only report operational state. Never include clipboard or export contents.
+    @objc private func reportStatus(_ notification: Notification) {
+        guard let request = notification.object as? String, UUID(uuidString: request) != nil else { return }
+        let shortcut = lastShortcut == "disabled" ? "disabled" : (hotKey == nil ? "failed" : "registered")
+        let info: [String: Any] = [
+            "pid": Int(ProcessInfo.processInfo.processIdentifier),
+            "build": Bundle.main.object(forInfoDictionaryKey: "CFBundleVersion") as? String ?? "unknown",
+            "accessibility": AXIsProcessTrusted() ? "authorized" : "pending",
+            "shortcut": shortcut,
+            "login": SMAppService.mainApp.status == .enabled ? "enabled" : "not-enabled"
+        ]
+        DistributedNotificationCenter.default().postNotificationName(
+            Notification.Name("com.clipharbor.app.status"), object: request, userInfo: info, deliverImmediately: true)
     }
 
     func applicationShouldTerminate(_ sender: NSApplication) -> NSApplication.TerminateReply {
