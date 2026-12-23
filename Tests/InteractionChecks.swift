@@ -27,6 +27,13 @@ func runInteractionChecks() async {
     assert(selection.index == 0 && !selection.keyboardNavigation)
     selection.move(count: 0, direction: 1, pointer: pointer)
     assert(selection.index == 0)
+    selection.focus(3, pointer: pointer)
+    selection.hover(0, pointer: pointer)
+    assert(selection.index == 3)
+    selection.hover(1, pointer: NSPoint(x: 101, y: 200))
+    assert(selection.index == 1)
+    selection.focus(3, pointer: pointer)
+    assert(selection.index == 3)
     withExtendedLifetime(selectionSubscription) {}
 
     let html = "<head><style>body { background: url(https://invalid.example/image); }</style></head><p>A &amp; B&nbsp;&#x4E2D;&#25991;</p><p>第二<br>行</p><img src='https://invalid.example/image'><script>hidden()</script>"
@@ -74,6 +81,25 @@ func runInteractionChecks() async {
     assert(historyNavigationKey(enter, editor: editor) == 36)
     assert(historyNavigationKey(down, editor: editor) == 125)
 
+    func key(_ code: UInt16, _ text: String, _ flags: NSEvent.ModifierFlags = [], repeatKey: Bool = false) -> NSEvent {
+        NSEvent.keyEvent(with: .keyDown, location: .zero, modifierFlags: flags, timestamp: 0,
+                         windowNumber: 0, context: nil, characters: text, charactersIgnoringModifiers: text,
+                         isARepeat: repeatKey, keyCode: code)!
+    }
+    for code: UInt16 in [123, 124] {
+        editor.string = "搜索"
+        assert(historyNavigationKey(key(code, ""), editor: editor) == nil)
+        editor.string = ""
+        assert(historyNavigationKey(key(code, ""), editor: editor) == code)
+    }
+    for digit in 1...9 {
+        assert(pinnedShortcut(key(18, String(digit), .command)) == digit - 1)
+        assert(pinnedShortcut(key(18, String(digit))) == nil)
+    }
+    assert(pinnedShortcut(key(18, "1", [.command, .shift])) == nil)
+    assert(pinnedShortcut(key(18, "1", .command, repeatKey: true)) == nil)
+    assert(pinnedShortcut(key(29, "0", .command)) == nil)
+
     let name = "ClipHarborInteractionTests-\(UUID().uuidString)"
     let board = NSPasteboard(name: NSPasteboard.Name(name))
     let defaults = UserDefaults(suiteName: name)!
@@ -92,6 +118,16 @@ func runInteractionChecks() async {
         board.setString(value, forType: .string)
         store.poll()
     }
+    store.togglePin(first)
+    assert(store.openingIndex == 1 && store.history.items[store.openingIndex] == second)
+    for value in ["first", "second", "first"] {
+        board.clearContents()
+        board.setString(value, forType: .string)
+        store.poll()
+        assert(store.history.items[store.openingIndex] == .text(value))
+        assert(store.history.pinned == [first])
+    }
+    store.togglePin(first)
     var sent: [Clip] = []
     assert(store.copy(first))
     controller.queuePaste(first, store: store) { sent.append(first); return true }

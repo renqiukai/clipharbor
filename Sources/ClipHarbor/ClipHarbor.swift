@@ -11,6 +11,12 @@ final class ClipboardStore: ObservableObject {
     @Published private(set) var isPaused: Bool
     @Published private(set) var storageStatus: String?
     @Published private(set) var needsRecovery = false
+    let panelOpened = PassthroughSubject<Void, Never>()
+    private var latestCopy: Clip?
+    var openingIndex: Int {
+        if let latestCopy, let index = history.items.firstIndex(of: latestCopy) { return index }
+        return history.items.indices.contains(history.pinned.count) ? history.pinned.count : 0
+    }
     private let pasteboard: NSPasteboard
     private let defaults: UserDefaults
     private let file: URL
@@ -131,11 +137,13 @@ final class ClipboardStore: ObservableObject {
 
     func clear() {
         history.clear()
+        if let latestCopy, !history.items.contains(latestCopy) { self.latestCopy = nil }
         save()
     }
 
     func delete(_ item: Clip) {
         history.delete(item)
+        if latestCopy == item { latestCopy = nil }
         save()
     }
 
@@ -174,7 +182,13 @@ final class ClipboardStore: ObservableObject {
 
     private func add(_ item: Clip) {
         var updated = history
-        guard updated.add(item) else { return }
+        guard updated.add(item) else {
+            // Re-copying a pin updates the next selection without rewriting history.
+            let key = item.duplicateKey
+            if let existing = history.items.first(where: { $0.duplicateKey == key }) { latestCopy = existing }
+            return
+        }
+        latestCopy = updated.items.dropFirst(updated.pinned.count).first
         history = updated
         save()
     }
@@ -377,14 +391,24 @@ func hasKeyboardShortcutModifiers(_ flags: NSEvent.ModifierFlags) -> Bool {
 
 func historyNavigationKey(_ event: NSEvent, editor: NSTextView) -> UInt16? {
     guard !editor.hasMarkedText(), !hasKeyboardShortcutModifiers(event.modifierFlags),
-          [36, 76, 125, 126].contains(event.keyCode) else { return nil }
+          [36, 76, 123, 124, 125, 126].contains(event.keyCode) else { return nil }
+    if [123, 124].contains(event.keyCode), !editor.string.isEmpty { return nil }
     return event.keyCode
 }
 
+func pinnedShortcut(_ event: NSEvent) -> Int? {
+    guard event.modifierFlags.intersection([.command, .option, .control, .shift]) == .command,
+          !event.isARepeat, let text = event.charactersIgnoringModifiers, text.count == 1,
+          let digit = Int(text), (1...9).contains(digit) else { return nil }
+    return digit - 1
+}
+
 private struct HistoryKeys: NSViewRepresentable {
+    var pastePin: (Int) -> Bool
     var handle: (UInt16) -> Bool
 
     final class Coordinator {
+        var pastePin: (Int) -> Bool = { _ in false }
         var handle: (UInt16) -> Bool = { _ in false }
         var monitor: Any?
         deinit { if let monitor { NSEvent.removeMonitor(monitor) } }
@@ -396,13 +420,20 @@ private struct HistoryKeys: NSViewRepresentable {
         let coordinator = context.coordinator
         coordinator.monitor = NSEvent.addLocalMonitorForEvents(matching: .keyDown) { [weak view, weak coordinator] event in
             guard let view, let window = view.window, event.window === window,
-                  let editor = window.firstResponder as? NSTextView,
-                  let key = historyNavigationKey(event, editor: editor), let coordinator else { return event }
+                  let coordinator else { return event }
+            let editor = window.firstResponder as? NSTextView
+            if let slot = pinnedShortcut(event), editor?.hasMarkedText() != true {
+                return coordinator.pastePin(slot) ? nil : event
+            }
+            guard let editor, let key = historyNavigationKey(event, editor: editor) else { return event }
             return coordinator.handle(key) ? nil : event
         }
         return view
     }
-    func updateNSView(_ view: NSView, context: Context) { context.coordinator.handle = handle }
+    func updateNSView(_ view: NSView, context: Context) {
+        context.coordinator.handle = handle
+        context.coordinator.pastePin = pastePin
+    }
 }
 
 enum HarborStyle {
@@ -438,6 +469,12 @@ final class HistorySelection: ObservableObject {
         setIndex(movedSelection(index, count: count, direction: direction))
     }
 
+    func focus(_ row: Int, pointer: NSPoint = NSEvent.mouseLocation) {
+        keyboardPointer = pointer
+        keyboardNavigation = true
+        index = row // Reopening on the same row must still scroll it into view.
+    }
+
     func reset() {
         keyboardNavigation = false
         setIndex(0)
@@ -456,8 +493,8 @@ private struct HistoryRowHighlight: ViewModifier {
         content
             .background(index == selection.index ? HarborStyle.accent.opacity(0.10) : Color.clear, in: RoundedRectangle(cornerRadius: 10))
             .overlay(RoundedRectangle(cornerRadius: 10).strokeBorder(index == selection.index ? HarborStyle.accent.opacity(0.22) : Color.clear, lineWidth: 1).allowsHitTesting(false))
-            .onHover { hovering in
-                if hovering { selection.hover(index) }
+            .onContinuousHover { phase in
+                if case .active = phase { selection.hover(index) }
             }
     }
 }
@@ -556,12 +593,7 @@ struct HistoryView: View {
                             .onReceive(selection.$index.receive(on: RunLoop.main)) { index in
                                 if selection.keyboardNavigation, selection.index == index, items.indices.contains(index) { proxy.scrollTo(items[index]) }
                             }
-                            .onChange(of: items) { items in
-                                if !showFrequent, search.isEmpty, !items.isEmpty {
-                                    let index = min(store.history.pinned.count, items.count - 1)
-                                    DispatchQueue.main.async { proxy.scrollTo(items[index], anchor: .top) }
-                                }
-                            }
+
                         }
                     }
                     footer
@@ -570,23 +602,28 @@ struct HistoryView: View {
         }
         .frame(width: 460, height: 600)
         .background(HarborStyle.canvas).tint(HarborStyle.accent)
-        .background(HistoryKeys { key in
+        .background(HistoryKeys(pastePin: { slot in
+            guard previewItem == nil, !confirmingClear, store.history.pinned.indices.contains(slot) else { return false }
+            select(store.history.pinned[slot], false)
+            return true
+        }) { key in
             guard previewItem == nil, !confirmingClear else { return false }
             switch key {
-            case 125: selection.move(count: items.count, direction: 1); return true
-            case 126: selection.move(count: items.count, direction: -1); return true
+            case 124, 125: selection.move(count: items.count, direction: 1); return true
+            case 123, 126: selection.move(count: items.count, direction: -1); return true
             case 36, 76:
                 guard items.indices.contains(selection.index) else { return false }
                 select(items[selection.index], false); return true
             default: return false
             }
         })
-        .onChange(of: items) { _ in selection.reset() }
-        .onChange(of: showFrequent) { _ in selection.reset(); searchFocused = true }
+        .onChange(of: items) { _ in selection.focus(showFrequent || !search.isEmpty ? 0 : store.openingIndex) }
+        .onChange(of: showFrequent) { _ in selection.focus(showFrequent || !search.isEmpty ? 0 : store.openingIndex); searchFocused = true }
+        .onReceive(store.panelOpened) { _ in openHistory() }
         .onReceive(store.$history) { history in
             if let item = previewItem, !history.items.contains(item) { previewItem = nil; searchFocused = true }
         }
-        .onAppear { loginStatus = SMAppService.mainApp.status; searchFocused = true }
+        .onAppear { openHistory() }
         .confirmationDialog("清空所有未置顶记录？", isPresented: $confirmingClear, titleVisibility: .visible) {
             Button("清空未置顶", role: .destructive) { store.clear() }
             Button("取消", role: .cancel) {}
@@ -594,6 +631,15 @@ struct HistoryView: View {
         .alert("剪贴板历史", isPresented: Binding(get: { store.error != nil }, set: { if !$0 { store.error = nil } })) {
             Button("好") { store.error = nil }
         } message: { Text(store.error ?? "") }
+    }
+
+    private func openHistory() {
+        loginStatus = SMAppService.mainApp.status
+        previewItem = nil
+        showFrequent = false
+        search = ""
+        searchFocused = true
+        selection.focus(store.openingIndex)
     }
 
     private var header: some View {
@@ -641,7 +687,13 @@ struct HistoryView: View {
                         Text(presentation.label).font(.system(size: 13)).lineLimit(2).multilineTextAlignment(.leading)
                         if pinned || showFrequent {
                             HStack(spacing: 8) {
-                                if pinned { Text("已置顶").foregroundStyle(HarborStyle.accent) }
+                                if pinned {
+                                    Text("已置顶").foregroundStyle(HarborStyle.accent)
+                                    if let slot = store.history.pinned.firstIndex(of: item), slot < 9 {
+                                        Text("⌘\(slot + 1)").font(.system(size: 11, weight: .semibold))
+                                            .foregroundStyle(HarborStyle.accent)
+                                    }
+                                }
                                 if showFrequent { Text("粘贴 \(store.history.count(for: item)) 次").foregroundStyle(.secondary) }
                             }.font(.system(size: 10))
                         }

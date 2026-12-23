@@ -6,8 +6,8 @@ identity=C657A8954A2144284082FAF18C45E5178B55436F
 keychain="$HOME/Library/Keychains/ClipHarbor.keychain-db"
 fingerprint=$(echo "$identity" | tr A-F a-f)
 requirement="identifier \"com.clipharbor.app\" and certificate leaf = H\"$fingerprint\""
-version=1.0.0
-build=1
+version=1.1.0
+build=2
 verify() {
     codesign --verify --strict -R="$requirement" "$1" || return 1
     [[ "$(plutil -extract CFBundleIdentifier raw "$1/Contents/Info.plist")" == com.clipharbor.app ]] &&
